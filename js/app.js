@@ -52,6 +52,33 @@ function savePrefs() {
   $("modeBtn").textContent = "提示：" + MODES[prefs.mode];
 }
 let fpsCount = 0, fpsT = performance.now(), fps = 0;
+let perfLog = [], perfSession = "", lastPerfLog = 0;
+try { perfLog = JSON.parse(localStorage.getItem("blindnav-perf") || "[]"); } catch (e) { perfLog = []; }
+if (!Array.isArray(perfLog)) perfLog = [];
+const perfLabel = () => { $("perfExportBtn").textContent = `匯出速度紀錄（${perfLog.length} 筆）`; };
+perfLabel();
+$("perfExportBtn").onclick = async () => {
+  const rows = [["時間", "場次", "每秒幀數", "每幀ms", "辨識ms", "運算方式"], ...perfLog];
+  // 開頭加 BOM，Excel 才認得中文
+  const csv = String.fromCharCode(0xFEFF) + rows.map(r => r.join(",")).join(String.fromCharCode(10));
+  const name = `hearing-it-coming-速度紀錄-${new Date().toLocaleDateString("sv")}.csv`;
+  const file = new File([csv], name, { type: "text/csv" });
+  // 手機：跳出分享選單，直接傳到雲端硬碟或 LINE；不支援分享的瀏覽器才下載
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; }
+    catch (e) { if (e.name === "AbortError") return; }   // 使用者按取消：不要再跳下載
+  }
+  const url = URL.createObjectURL(file);
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+$("perfClearBtn").onclick = () => {
+  if (!confirm(`確定清除 ${perfLog.length} 筆速度紀錄？請先匯出。`)) return;
+  perfLog = [];
+  try { localStorage.removeItem("blindnav-perf"); } catch (e) { /* 無痕模式 */ }
+  perfLabel();
+};
 const shownWarnings = new Set();
 
 // ---------- 陀螺儀：鏡頭轉動造成的畫面位移，從物體速度中扣掉 ----------
@@ -481,6 +508,13 @@ async function processFrame(now, id) {
   fpsCount++;
   const t = performance.now();
   if (t - fpsT >= 1000) { fps = fpsCount * 1000 / (t - fpsT); fpsCount = 0; fpsT = t; }
+  // 科展實驗五：每 10 秒記一次速度，存在手機裡（不上傳），開始畫面可匯出 CSV
+  if (fps > 0 && t - lastPerfLog >= 10000) {
+    lastPerfLog = t;
+    perfLog.push([new Date().toISOString(), perfSession, fps.toFixed(1), procMs.toFixed(0), detector.lastDetectMs.toFixed(0), yolo.backend]);
+    if (perfLog.length > 5000) perfLog.splice(0, perfLog.length - 5000);
+    try { localStorage.setItem("blindnav-perf", JSON.stringify(perfLog)); } catch (e) { /* 無痕模式：只留在記憶體 */ }
+  }
   const motion = { gyro: "陀螺儀", flow: "背景比對", "gyro+flow": "陀螺儀＋背景比對" }[detector.cameraMotion.source];
   $("stats").textContent = `${fps.toFixed(1)} FPS · 每幀 ${procMs.toFixed(0)} ms · YOLO ${yolo.backend.toUpperCase()} `
     + `${detector.lastDetectMs.toFixed(0)} ms · ${depthStatus()}` + (motion ? ` · 晃動補償：${motion}` : "");
@@ -585,6 +619,7 @@ $("startBtn").onclick = async () => {
   starting = true;
   window.blindnavStarted = true;      // 開始偵測後不要再自動重新整理（見 index.html）
   const id = ++runId;
+  perfSession = Date.now().toString(36); lastPerfLog = performance.now();   // 每按一次開始＝新的一場，前 10 秒暖機不記
   $("startError").textContent = "";
   $("startBtn").disabled = true;
   try {
